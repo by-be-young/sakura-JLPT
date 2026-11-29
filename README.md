@@ -89,7 +89,7 @@ Windows 无法编译 iOS 原生应用（需 Mac + Xcode + 苹果开发者账号�
 
 ## 八、Supabase 账号接入（登录 + 学习数据云同步）
 
-应用已内置「账号登录 + 学习数据云同步」功能（邮箱注册/登录/找回密码），基于 Supabase（免费计划即可，5 万月活 / 500MB 库）。配置后：登录账号即可跨设备同步题库进度、错题、收藏、背词进度与笔记。
+应用已内置「账号登录 + 学习数据云同步」功能（邮箱注册/登录/找回密码，Web 端另支持 GitHub OAuth），基于 Supabase（免费计划即可，5 万月活 / 500MB 库）。配置后：登录账号即可跨设备同步题库进度、错题、收藏、背词进度与笔记。
 
 > 说明：原先使用 LeanCloud，但其已于 2026 年 1 月起停止新用户注册、2027 年 1 月正式关停并销毁数据，故整体迁移至 Supabase。
 
@@ -98,8 +98,13 @@ Windows 无法编译 iOS 原生应用（需 Mac + Xcode + 苹果开发者账号�
 2. **New project** 创建项目：名字随意（如 `sakura-jp`），数据库密码设置后**务必保存**，区域选 **Singapore**（亚太访问最快，免费计划可用）；
 3. 创建完成后，进入项目 → **Project Settings → API**，复制：
    - **Project URL**（形如 `https://xxxx.supabase.co`）
-   - **anon public key**（形如 `eyJhbGciOi...`，Public 公开密钥，供前端使用）
+   - **anon public key**（旧版 JWT，形如 `eyJhbGci...`）或 **publishable key**（新版，形如 `sb_publishable_...`），两者都是公开密钥，供前端使用
 4. （可选）**Auth → Sign In / Up → Email**：如需用户必须验证邮箱才能登录，保持「Confirm email」开启；想注册即用则关闭它（个人自用建议关闭，少一步收信）。
+5. （可选）**启用 GitHub 登录**（Web 端显示按钮，Electron/APK 内自动隐藏）：
+   - GitHub → Settings → Developer settings → OAuth Apps → New OAuth App；Authorization callback URL 填 `https://<project-ref>.supabase.co/auth/v1/callback`。
+   - Supabase → Authentication → Sign In / Providers → GitHub → 开启，填入 Client ID / Secret。
+   - Supabase → Authentication → URL Configuration：把站点地址加入 Redirect URLs（日语站线上为 `https://by-be-young.github.io/sakura-JLPT/`；本地调试需另加 `http://localhost:4999/**`）。
+   - 与知栈共用同一 Supabase 项目时，默认 storageKey 相同，同浏览器登录一次即可共享会话；同邮箱且已验证的 GitHub 身份会自动并入已有用户。
 
 ### 2. 建表（SQL Editor 执行一次）
 进入项目 → **SQL Editor → New query**，粘贴执行：

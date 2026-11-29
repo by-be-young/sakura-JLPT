@@ -27,6 +27,20 @@
           </div>
 
           <template v-else>
+            <!-- GitHub 入口：与知栈共用同一 Supabase 账号 -->
+            <div v-if="mode !== 'reset' && showGitHub" class="auth-oauth">
+              <button class="auth-github" type="button" :disabled="busy" :aria-busy="busy" @click="githubLogin">
+                <span class="auth-github-mark" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" focusable="false">
+                    <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+                  </svg>
+                </span>
+                <span>使用 GitHub 登录</span>
+              </button>
+              <p class="auth-oauth-note">与知栈共用同一账号；首次 GitHub 登录会自动创建</p>
+              <div class="auth-divider"><span>或使用邮箱</span></div>
+            </div>
+
             <!-- 表单 -->
             <form class="auth-form" @submit.prevent="submit">
               <label class="auth-label" for="auth-email">邮箱</label>
@@ -91,10 +105,11 @@ import { useSync } from '../composables/useSync'
 const props = defineProps({ visible: { type: Boolean, default: false } })
 const emit = defineEmits(['update:visible', 'authed'])
 
-const { state: authState, register, login, requestPasswordReset, isConfigured } = useAuth()
+const { register, login, loginWithGitHub, canUseGitHub, requestPasswordReset, isConfigured } = useAuth()
 const { startSync } = useSync()
 
 const configured = isConfigured()
+const showGitHub = configured && canUseGitHub()
 
 const mode = ref('login')
 const email = ref('')
@@ -120,6 +135,43 @@ const submitLabel = computed(() =>
 
 function close() {
   emit('update:visible', false)
+}
+
+function authErrorText(e) {
+  const msg = (e && e.message) || String(e)
+  if (/provider is not enabled|unsupported provider|not enabled/i.test(msg)) {
+    return 'GitHub 登录未启用，请先在 Supabase 后台开启 GitHub Provider'
+  }
+  if (/redirect_uri|redirect.*url|invalid url/i.test(msg)) {
+    return 'OAuth 回调地址未配置，请检查 Supabase Redirect URLs'
+  }
+  if (/bad_oauth_state|oauth state/i.test(msg)) {
+    return 'OAuth 状态校验失败，请重试'
+  }
+  if (/access_denied|cancelled|canceled|denied/i.test(msg)) {
+    return '已取消 GitHub 登录'
+  }
+  if (/already registered|already taken|exists/i.test(msg)) return '该邮箱已被注册'
+  if (/invalid login credentials|wrong password/i.test(msg)) return '邮箱或密码不正确'
+  if (/not confirmed/i.test(msg)) return '邮箱尚未验证，请先查收验证邮件'
+  if (/rate limit/i.test(msg)) return '操作太频繁，请稍后再试'
+  if (/password|weak/i.test(msg)) return '密码不符合要求（至少 6 位）'
+  return msg
+}
+
+async function githubLogin() {
+  error.value = ''
+  success.value = ''
+  busy.value = true
+  try {
+    await loginWithGitHub()
+    // 正常情况下浏览器会立即跳转；保留提示以防弹窗/跳转被拦截
+    success.value = '正在跳转 GitHub…'
+  } catch (e) {
+    error.value = authErrorText(e)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function submit() {
@@ -165,14 +217,7 @@ async function submit() {
       password.value = ''
     }
   } catch (e) {
-    const msg = (e && e.message) || String(e)
-    // Supabase 常见错误信息精简
-    if (/already registered|already taken|exists/i.test(msg)) error.value = '该邮箱已被注册'
-    else if (/invalid login credentials|wrong password/i.test(msg)) error.value = '邮箱或密码不正确'
-    else if (/not confirmed/i.test(msg)) error.value = '邮箱尚未验证，请先查收验证邮件'
-    else if (/rate limit/i.test(msg)) error.value = '操作太频繁，请稍后再试'
-    else if (/password|weak/i.test(msg)) error.value = '密码不符合要求（至少 6 位）'
-    else error.value = msg
+    error.value = authErrorText(e)
   } finally {
     busy.value = false
   }
@@ -215,6 +260,61 @@ async function submit() {
 
 /* ---------- 表单 ---------- */
 .auth-form { display: flex; flex-direction: column; }
+
+/* ---------- GitHub ---------- */
+.auth-oauth { margin-bottom: 4px; }
+.auth-github {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border: 1.5px solid #24292f;
+  border-radius: var(--radius-pill);
+  background: #24292f;
+  color: #fff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background var(--dur-2) var(--ease-soft),
+    transform var(--dur-2) var(--ease-soft),
+    opacity var(--dur-2) var(--ease-soft);
+}
+.auth-github:hover:not(:disabled) { background: #1b1f23; }
+.auth-github:active:not(:disabled) { transform: translateY(1px); }
+.auth-github:disabled { opacity: 0.6; cursor: not-allowed; }
+.auth-github-mark {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+}
+.auth-github-mark svg { width: 18px; height: 18px; display: block; }
+.auth-oauth-note {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 2px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
 .auth-label {
   margin: 12px 0 6px;
   font-size: 12px;
@@ -385,6 +485,7 @@ async function submit() {
   }
   .auth-head { margin-bottom: 16px; }
   .auth-input { font-size: 16px; }
+  .auth-github { min-height: 48px; }
   .auth-submit { min-height: 48px; }
 }
 </style>

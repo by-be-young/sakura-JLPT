@@ -1,6 +1,6 @@
-// 樱花日语 - Supabase 账号认证（邮箱注册/登录/登出/找回密码）
+// 樱花日语 - Supabase 账号认证（邮箱注册/登录/登出/找回密码 + GitHub OAuth）
 import { reactive, readonly } from 'vue'
-import { isSupabaseConfigured } from '../supabase/config'
+import { isSupabaseConfigured, SUPABASE_CONFIG } from '../supabase/config'
 import { getSupabase } from './supabaseClient'
 
 const state = reactive({
@@ -10,7 +10,7 @@ const state = reactive({
   isAdmin: false,    // 是否为管理员（admins 表命中）
 })
 
-export function initSupabase() {
+export async function initSupabase() {
   state.configured = isSupabaseConfigured()
   if (!state.configured) {
     state.ready = true
@@ -19,13 +19,16 @@ export function initSupabase() {
   const sb = getSupabase()
   state.ready = true
 
-  // 恢复会话
-  sb.auth.getSession().then(({ data }) => {
-    applySession(data.session)
-  })
+  // 先注册监听，再恢复会话；await getSession 让 OAuth 回调的 hash 在路由挂载前处理完
   sb.auth.onAuthStateChange((_event, session) => {
     applySession(session)
   })
+  try {
+    const { data } = await sb.auth.getSession()
+    applySession(data.session)
+  } catch {
+    applySession(null)
+  }
 }
 
 function applySession(session) {
@@ -73,6 +76,53 @@ async function login(email, password) {
   return state.user
 }
 
+// GitHub OAuth：仅 Web 可用；Electron/Capacitor 内不显示入口
+function canUseGitHub() {
+  if (typeof window === 'undefined') return false
+  if (window.location.protocol === 'file:') return false
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  if (/electron/i.test(ua)) return false
+  if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) {
+    return false
+  }
+  return true
+}
+
+// 预检 GitHub Provider 是否开启：避免未开启时把用户带到 Supabase 的 400 JSON 页面
+async function isGitHubProviderEnabled() {
+  try {
+    const res = await fetch(`${SUPABASE_CONFIG.url}/auth/v1/settings`, {
+      cache: 'no-store',
+      headers: { apikey: SUPABASE_CONFIG.anonKey }
+    })
+    if (!res.ok) return true
+    const settings = await res.json()
+    return !!(settings.external && settings.external.github)
+  } catch {
+    // 预检失败不阻断登录，交给真实 OAuth 流程报错
+    return true
+  }
+}
+
+async function loginWithGitHub() {
+  if (!canUseGitHub()) {
+    throw new Error('当前环境不支持 GitHub 跳转登录，请使用邮箱密码')
+  }
+  const sb = getSupabase()
+  if (!sb) throw new Error('尚未配置云端服务')
+  if (!(await isGitHubProviderEnabled())) {
+    throw new Error('provider is not enabled: GitHub')
+  }
+
+  // 回调必须回到当前站点根路径（去掉 hash，避免和 hash 路由冲突）
+  const redirectTo = `${window.location.origin}${window.location.pathname}`
+  const { error } = await sb.auth.signInWithOAuth({
+    provider: 'github',
+    options: { redirectTo, scopes: 'user:email' }
+  })
+  if (error) throw error
+}
+
 async function logout() {
   await getSupabase().auth.signOut()
   state.user = null
@@ -90,6 +140,8 @@ export function useAuth() {
     initSupabase,
     register,
     login,
+    loginWithGitHub,
+    canUseGitHub,
     logout,
     requestPasswordReset,
     isConfigured: () => state.configured
