@@ -17,15 +17,25 @@
         </div>
       </div>
 
-      <!-- 答题卡 / 题号表（顺序/单元/模拟 模式可用，默认收起） -->
-      <div v-if="mode === 'sequential' || mode === 'unit' || mode === 'mock' || mode === 'supplement'" class="picker-toggle">
+      <!-- 补充题库组卷：本次配比摘要与重抽/调整 -->
+      <div v-if="isSuppPool" class="practice-strip">
+        <span class="strip-sum">{{ sessionDomainSummary }}</span>
+        <span class="strip-total">{{ questionList.length }} 题</span>
+        <button class="btn btn-ghost btn-sm" @click="rebuildPractice">
+          {{ supOrder === 'random' ? '重新抽题' : '重新开始' }}
+        </button>
+        <button class="btn btn-ghost btn-sm" @click="backToConfig">调整</button>
+      </div>
+
+      <!-- 答题卡 / 题号表（顺序/单元/模拟/随机 模式可用，默认收起） -->
+      <div v-if="mode === 'sequential' || mode === 'unit' || mode === 'mock' || mode === 'supplement' || mode === 'random'" class="picker-toggle">
         <button class="btn btn-secondary btn-sm" @click="showPicker = !showPicker">
-          {{ showPicker ? '收起' : (mode === 'mock' || mode === 'supplement' ? '📋 答题卡' : '📋 选择题号 / 跳转') }}
+          {{ showPicker ? '收起' : (mode === 'mock' || mode === 'supplement' || mode === 'random' ? '📋 答题卡' : '📋 选择题号 / 跳转') }}
         </button>
         <span class="picker-hint">绿=答对 红=答错 灰=未做</span>
       </div>
-      <QuestionPicker v-if="showPicker && (mode === 'sequential' || mode === 'unit' || mode === 'mock' || mode === 'supplement')"
-        :questions="pickerQuestions" :title="pickerTitle" :current-id="currentQuestion.id"
+      <QuestionPicker v-if="showPicker && (mode === 'sequential' || mode === 'unit' || mode === 'mock' || mode === 'supplement' || mode === 'random')"
+        :questions="pickerQuestions" :title="pickerTitle" :current-key="currentQuestion.key"
         @select="jumpToQuestion" />
 
       <!-- 随机模式：设置 -->
@@ -109,7 +119,8 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { levelQuestions, levelMockQuestions } from '../data/questions'
-import { supplementQuestionsOf } from '../data/supplement'
+import { supplementQuestionsOf, SUPP_DOMAINS } from '../data/supplement'
+import { buildSupplementList, useSupplementPractice } from '../composables/useSupplementPractice'
 import { useStore } from '../store/useStore'
 import { useLevel } from '../store/levelStore'
 import { useDaily } from '../store/dailyStore'
@@ -123,6 +134,7 @@ const router = useRouter()
 const store = useStore()
 const daily = useDaily()
 const { level } = useLevel()
+const { config: practiceConfig } = useSupplementPractice()
 const furigana = useFurigana()
 const feedbackVisible = ref(false)
 
@@ -145,8 +157,45 @@ const favOnly = computed(() => route.query.fav === '1')
 // 真题专项练习可跨当前等级：传入 level=N3 时用包等级取题
 const quizLevel = computed(() => route.query.level || level.value)
 
+// 补充题库组卷参数：order 存在即视为练习台组卷（兼容旧 pack/part 链接）
+const supOrder = computed(() => {
+  const v = route.query.order
+  return v === 'sequential' || v === 'random' ? v : ''
+})
+const supDomainsQuery = computed(() => String(route.query.domains || ''))
+const supDomains = computed(() => supDomainsQuery.value.split(',').filter(Boolean))
+const supMixQuery = computed(() => String(route.query.mix || ''))
+const supCount = computed(() => Number(route.query.count) || 0)
+const supPrefer = computed(() => ['unseen', 'wrong', 'all'].includes(route.query.prefer) ? route.query.prefer : 'unseen')
+const isSuppPool = computed(() => mode.value === 'supplement' && !!supOrder.value)
+
+function parseMix(str) {
+  const out = {}
+  if (!str) return out
+  for (const part of str.split(',')) {
+    const [id, w] = part.split(':')
+    if (!id) continue
+    const n = Number(w)
+    out[id] = Number.isFinite(n) ? Math.max(0, Math.min(4, n)) : 2
+  }
+  return out
+}
+
+const supWeights = computed(() => parseMix(supMixQuery.value))
+
+const supDomainLabel = computed(() => {
+  const map = {}
+  for (const d of SUPP_DOMAINS) map[d.id] = d.label
+  return map
+})
+
 const modeLabel = computed(() => {
   if (source.value === 'zhenti') return '真题专项'
+  if (mode.value === 'supplement') {
+    if (supOrder.value === 'random') return '补充 · 随机'
+    if (supOrder.value === 'sequential') return '补充 · 顺序'
+    return '补充题库'
+  }
   const map = { sequential: '顺序练习', random: '随机练习', unit: '单元练习', wrong: '错题重做', favorites: '收藏练习', supplement: '补充题库' }
   return map[mode.value] || '练习'
 })
@@ -185,7 +234,7 @@ function shuffleQuestion(q) {
 const allLevelQuestions = computed(() => {
   // 补充题库：独立取题，绝不与红蓝宝书题库混在一起
   if (mode.value === 'supplement') {
-    return supplementQuestionsOf(quizLevel.value, packFilter.value, partFilter.value)
+    return supplementQuestionsOf(quizLevel.value, packFilter.value, partFilter.value, supDomains.value)
   }
   let qs = levelQuestions(quizLevel.value)
   if (source.value) qs = qs.filter(q => q.source === source.value)
@@ -199,7 +248,9 @@ const qidLabel = computed(() => {
   return currentQuestion.value.packId ? '真题' : level.value
 })
 const qidDisplay = computed(() => {
-  if (mode.value === 'supplement') return currentQuestion.value.no
+  if (mode.value === 'supplement') {
+    return isSuppPool.value ? currentIndex.value + 1 : currentQuestion.value.no
+  }
   return currentQuestion.value.examNo || currentQuestion.value.id
 })
 
@@ -217,13 +268,42 @@ const currentQuestion = computed(() => {
   return shuffleCache.get(q.key)
 })
 
-// 答题卡数据源：模拟模式用当前回题目，顺序/单元用全量
-const pickerQuestions = computed(() => {
-  if (mode.value === 'mock' || mode.value === 'supplement') return questionList.value
-  return sequentialAll.value
+// 补充题库混合组卷时，单题号可能跨题包重复，用类型标签区分即可
+const qidText = computed(() => {
+  if (mode.value === 'supplement') {
+    return `${qidLabel.value} No.${qidDisplay.value}`
+  }
+  return `${qidLabel.value} No.${qidDisplay.value}`
 })
-const pickerTitle = computed(() =>
-  mode.value === 'mock' ? `第${mockId.value}回模拟 · 答题卡` : (mode.value === 'supplement' ? '补充题库 · 答题卡' : '选择起始题号'))
+
+const sessionDomainSummary = computed(() => {
+  const counts = {}
+  for (const q of questionList.value) {
+    const id = q.domain || 'other'
+    counts[id] = (counts[id] || 0) + 1
+  }
+  return SUPP_DOMAINS
+    .filter(d => counts[d.id])
+    .map(d => `${d.label} ${counts[d.id]}`)
+    .join(' · ')
+})
+
+// 答题卡数据源：模拟/补充/随机用当前会话题目，顺序/单元用全量
+const pickerQuestions = computed(() => {
+  if (mode.value === 'mock' || mode.value === 'supplement' || mode.value === 'random') {
+    return questionList.value.map((q, i) => ({
+      key: q.key,
+      label: mode.value === 'supplement' ? i + 1 : (q.examNo || q.id),
+    }))
+  }
+  return sequentialAll.value.map(q => ({ key: q.key, label: q.examNo || q.id }))
+})
+const pickerTitle = computed(() => {
+  if (mode.value === 'mock') return `第${mockId.value}回模拟 · 答题卡`
+  if (mode.value === 'supplement') return `补充题库 · 答题卡`
+  if (mode.value === 'random') return '随机练习 · 答题卡'
+  return '选择起始题号'
+})
 
 // 完形填空/读解：整篇文章（同组题共享 article，切题时文章不切换）
 const currentArticle = computed(() => currentQuestion.value.article || '')
@@ -305,13 +385,27 @@ function buildList() {
     list = allLevelQuestions.value.filter(q => store.state.favorites.includes(q.key))
       .sort((a, b) => (store.state.answered[b.key]?.time || 0) - (store.state.answered[a.key]?.time || 0))
   } else if (mode.value === 'supplement') {
-    list = allLevelQuestions.value.slice()
-    if (wrongOnly.value) list = list.filter(q => store.state.wrong.includes(q.key))
-    if (favOnly.value) list = list.filter(q => store.state.favorites.includes(q.key))
+    let pool = allLevelQuestions.value.slice()
+    if (wrongOnly.value) pool = pool.filter(q => store.state.wrong.includes(q.key))
+    if (favOnly.value) pool = pool.filter(q => store.state.favorites.includes(q.key))
+    if (isSuppPool.value) {
+      list = buildSupplementList(pool, {
+        order: supOrder.value,
+        domains: supDomains.value,
+        weights: Object.keys(supWeights.value).length ? supWeights.value : { ...practiceConfig.weights },
+        count: supCount.value,
+        prefer: supPrefer.value,
+      }, store.state.answered)
+    } else {
+      list = pool
+    }
   }
   questionList.value = list
   currentIndex.value = 0
   if (mode.value === 'sequential' && !route.query.start) {
+    const firstUnanswered = list.findIndex(q => !store.getAnswer(q.key))
+    if (firstUnanswered > 0) currentIndex.value = firstUnanswered
+  } else if (mode.value === 'supplement' && !isSuppPool.value) {
     const firstUnanswered = list.findIndex(q => !store.getAnswer(q.key))
     if (firstUnanswered > 0) currentIndex.value = firstUnanswered
   }
@@ -339,11 +433,21 @@ function reshuffleRandom() {
     questionList.value = buildRandomList()
     currentIndex.value = 0
     resetState()
+  } else if (isSuppPool.value && supOrder.value === 'random') {
+    buildList()
   }
 }
 
-function jumpToQuestion(id) {
-  const idx = questionList.value.findIndex(q => q.id === id)
+function rebuildPractice() {
+  buildList()
+}
+
+function backToConfig() {
+  router.push('/supplement')
+}
+
+function jumpToQuestion(key) {
+  const idx = questionList.value.findIndex(q => q.key === key)
   if (idx >= 0) {
     currentIndex.value = idx
     resetState()
@@ -352,7 +456,7 @@ function jumpToQuestion(id) {
 }
 
 onMounted(buildList)
-watch(() => [mode.value, mockId.value, unitId.value, level.value, source.value, packFilter.value, partFilter.value, wrongOnly.value, favOnly.value], buildList)
+watch(() => [mode.value, mockId.value, unitId.value, level.value, source.value, packFilter.value, partFilter.value, wrongOnly.value, favOnly.value, supOrder.value, supDomainsQuery.value, supMixQuery.value, supCount.value, supPrefer.value], buildList)
 
 // 点击选项即自动提交
 function handleSelect(num) {
@@ -370,7 +474,14 @@ function submitAnswer() {
   const origSelected = currentQuestion.value._optionOrder[selected.value - 1] + 1
   store.recordAnswer(currentQuestion.value.key, origSelected, correct)
   daily.record('quiz')
-  sessionResults.value.push({ qid: currentQuestion.value.id, selected: selected.value, correct })
+  sessionResults.value.push({
+    qid: currentQuestion.value.id,
+    key: currentQuestion.value.key,
+    domain: currentQuestion.value.domain,
+    type: currentQuestion.value.type,
+    selected: selected.value,
+    correct,
+  })
 
   if (correct) {
     // 答对：flash显示1秒正确标记，然后自动下一题（不展开解析）
@@ -471,10 +582,39 @@ function finishQuiz() {
       score: Math.round(sessionCorrect / (questionList.value.length || 1) * 100),
     })
   }
+  if (mode.value === 'supplement') {
+    try {
+      sessionStorage.setItem('sakura_last_practice_session', JSON.stringify({
+        mode: 'supplement',
+        order: supOrder.value,
+        domains: supDomains.value,
+        mix: supMixQuery.value,
+        count: supCount.value,
+        prefer: supPrefer.value,
+        pack: packFilter.value,
+        part: partFilter.value || 0,
+        correct: sessionCorrect,
+        total: sessionTotal,
+        rows: sessionResults.value,
+      }))
+    } catch (e) {}
+  }
   // 把本次练习的真实题数/答对数带给结果页，避免结果页按整级题库统计
   router.push({
     name: 'result',
-    query: { from: mode.value, mock: mockId.value, correct: sessionCorrect, total: sessionTotal, pack: packFilter.value, part: partFilter.value || '' },
+    query: {
+      from: mode.value,
+      mock: mockId.value,
+      correct: sessionCorrect,
+      total: sessionTotal,
+      pack: packFilter.value,
+      part: partFilter.value || '',
+      order: supOrder.value,
+      domains: supDomainsQuery.value,
+      mix: supMixQuery.value,
+      count: supCount.value,
+      prefer: supPrefer.value,
+    },
   })
 }
 
@@ -580,6 +720,21 @@ function goBack() {
   border-radius: var(--radius-sm);
   box-shadow: 0 2px 8px rgba(0,0,0,0.04);
 }
+.practice-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card-grad);
+}
+.strip-sum { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.strip-total { font-size: 10.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.practice-strip .btn:first-of-type { margin-left: auto; }
+.practice-strip .btn { min-height: 30px; }
 .toggle-label {
   display: flex;
   align-items: center;

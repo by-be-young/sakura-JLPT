@@ -14,7 +14,7 @@
     </div>
 
     <div class="picker-search">
-      <input type="number" v-model.number="jumpNum" :min="minId" :max="maxId"
+      <input type="number" v-model.number="jumpNum" :min="minLabel" :max="maxLabel"
         inputmode="numeric" placeholder="输入题号跳转" aria-label="输入题号跳转"
         @keyup.enter="jumpTo" />
       <button class="btn btn-primary btn-sm" @click="jumpTo">跳转</button>
@@ -25,11 +25,11 @@
         <button v-for="q in questions" :key="q.key" type="button"
           class="picker-cell"
           :class="cellClass(q.key)"
-          :title="cellTitle(q.key)"
-          :aria-label="cellTitle(q.key)"
-          :aria-current="currentId && q.id === currentId ? 'true' : undefined"
-          @click="$emit('select', q.id)">
-          {{ q.examNo || q.id }}
+          :title="cellTitle(q)"
+          :aria-label="cellTitle(q)"
+          :aria-current="currentKey && q.key === currentKey ? 'true' : undefined"
+          @click="$emit('select', q.key)">
+          {{ q.label }}
         </button>
       </div>
       <span class="picker-fade" aria-hidden="true"></span>
@@ -44,39 +44,41 @@ import { useStore } from '../store/useStore'
 const props = defineProps({
   questions: { type: Array, required: true },
   title: { type: String, default: '选择起始题号' },
-  currentId: { type: Number, default: 0 },
+  currentKey: { type: String, default: '' },
 })
 const emit = defineEmits(['select'])
 
 const store = useStore()
 const jumpNum = ref(null)
 
-const minId = computed(() => Math.min(...props.questions.map(q => q.id)))
-const maxId = computed(() => Math.max(...props.questions.map(q => q.id)))
+const numericLabels = computed(() => props.questions
+  .map(q => Number(q.label))
+  .filter(n => Number.isFinite(n)))
+const minLabel = computed(() => numericLabels.value.length ? Math.min(...numericLabels.value) : 1)
+const maxLabel = computed(() => numericLabels.value.length ? Math.max(...numericLabels.value) : 1)
 
 function cellClass(key) {
-  const qid = Number(key.split(':')[1])
-  if (props.currentId && qid === props.currentId) return 'current'
+  if (props.currentKey && key === props.currentKey) return 'current'
   const a = store.getAnswer(key)
   if (!a) return 'unseen'
   return a.correct ? 'correct' : 'wrong'
 }
 
-function cellTitle(key) {
-  const qid = Number(key.split(':')[1])
-  if (props.currentId && qid === props.currentId) return `第${qid}题 · 当前`
-  const a = store.getAnswer(key)
-  if (!a) return `第${qid}题 · 未做`
-  return `第${qid}题 · ${a.correct ? '答对' : '答错'}`
+function cellTitle(q) {
+  if (props.currentKey && q.key === props.currentKey) return `第${q.label}题 · 当前`
+  const a = store.getAnswer(q.key)
+  if (!a) return `第${q.label}题 · 未做`
+  return `第${q.label}题 · ${a.correct ? '答对' : '答错'}`
 }
 
 function jumpTo() {
-  if (jumpNum.value && jumpNum.value >= minId.value && jumpNum.value <= maxId.value) {
-    const target = props.questions.reduce((prev, curr) =>
-      Math.abs(curr.id - jumpNum.value) < Math.abs(prev.id - jumpNum.value) ? curr : prev
-    )
-    emit('select', target.id)
-  }
+  if (!jumpNum.value) return
+  const target = props.questions.reduce((prev, curr) => {
+    const dPrev = Math.abs(Number(prev.label) - jumpNum.value)
+    const dCurr = Math.abs(Number(curr.label) - jumpNum.value)
+    return dCurr < dPrev ? curr : prev
+  })
+  emit('select', target.key)
 }
 </script>
 

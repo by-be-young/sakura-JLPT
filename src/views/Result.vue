@@ -51,6 +51,20 @@
       </div>
     </section>
 
+    <!-- 补充练习分域成绩 -->
+    <section v-if="domainRows.length" class="res-domains" aria-label="分板块正确率">
+      <div class="rd-head">
+        <span>板块</span>
+        <em>答对 / 题量</em>
+      </div>
+      <div v-for="d in domainRows" :key="d.id" class="rd-row" :class="'dom-' + d.id">
+        <span class="rd-name">{{ d.label }}</span>
+        <div class="rd-track"><div class="rd-fill" :style="{ width: d.pct + '%' }"></div></div>
+        <span class="rd-count">{{ d.correct }} / {{ d.total }}</span>
+        <span class="rd-pct">{{ d.pct }}%</span>
+      </div>
+    </section>
+
     <!-- 底部操作 -->
     <div class="sticky-actions res-actions">
       <button class="btn btn-primary" @click="retry">再练一次</button>
@@ -64,7 +78,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { levelQuestionsAll, levelMockQuestions } from '../data/questions'
-import { supplementQuestionsOfLevel } from '../data/supplement'
+import { supplementQuestionsOfLevel, SUPP_DOMAINS } from '../data/supplement'
 import { useStore } from '../store/useStore'
 import { useLevel } from '../store/levelStore'
 
@@ -78,7 +92,11 @@ const mockId = computed(() => Number(route.query.mock) || 0)
 
 const modeLabel = computed(() => {
   if (fromMode.value === 'mock') return `第${mockId.value}回模拟测试`
-  if (fromMode.value === 'supplement') return '补充题库'
+  if (fromMode.value === 'supplement') {
+    if (route.query.order === 'random') return '补充 · 随机'
+    if (route.query.order === 'sequential') return '补充 · 顺序'
+    return '补充题库'
+  }
   const map = { sequential: '顺序练习', random: '随机练习', wrong: '错题重做', favorites: '收藏练习' }
   return map[fromMode.value] || '练习'
 })
@@ -101,6 +119,36 @@ const queryCorrect = Number(route.query.correct)
 const packQuery = computed(() => route.query.pack || '')
 const partQuery = computed(() => route.query.part || '')
 const hasSessionStats = Number.isFinite(queryTotal) && queryTotal > 0
+
+// 本次补充练习的分域明细（Quiz 结束时写入，刷新后仍可看）
+const savedSession = (() => {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem('sakura_last_practice_session') || 'null')
+    return raw && raw.mode === 'supplement' ? raw : null
+  } catch (e) {
+    return null
+  }
+})()
+
+const domainRows = computed(() => {
+  if (fromMode.value !== 'supplement' || !savedSession?.rows?.length) return []
+  const map = {}
+  for (const row of savedSession.rows) {
+    const id = row.domain || 'other'
+    if (!map[id]) map[id] = { total: 0, correct: 0 }
+    map[id].total++
+    if (row.correct) map[id].correct++
+  }
+  return SUPP_DOMAINS
+    .filter(d => map[d.id]?.total)
+    .map(d => ({
+      id: d.id,
+      label: d.label,
+      total: map[d.id].total,
+      correct: map[d.id].correct,
+      pct: Math.round(map[d.id].correct / map[d.id].total * 100),
+    }))
+})
 
 const total = computed(() => (hasSessionStats ? queryTotal : sessionQuestions.value.length))
 const correct = computed(() => {
@@ -127,11 +175,28 @@ const encouragement = computed(() => {
   return '先从错题入手，一题一题补齐。'
 })
 
+function practiceQuery() {
+  const q = {
+    order: route.query.order || savedSession?.order || 'sequential',
+    count: route.query.count !== undefined ? (Number(route.query.count) || 0) : (savedSession?.count || 0),
+    prefer: route.query.prefer || savedSession?.prefer || 'unseen',
+  }
+  const domains = route.query.domains || savedSession?.domains?.join(',')
+  if (domains) q.domains = domains
+  const mix = route.query.mix || savedSession?.mix
+  if (mix) q.mix = mix
+  const pack = route.query.pack || savedSession?.pack
+  if (pack) q.pack = pack
+  const part = route.query.part || savedSession?.part
+  if (part) q.part = part
+  return q
+}
+
 function retry() {
   if (fromMode.value === 'mock') {
     router.push({ name: 'quiz', params: { mode: 'mock' }, query: { mock: mockId.value } })
   } else if (fromMode.value === 'supplement') {
-    router.push({ name: 'quiz', params: { mode: 'supplement' }, query: { pack: packQuery.value, part: partQuery.value } })
+    router.push({ name: 'quiz', params: { mode: 'supplement' }, query: practiceQuery() })
   } else {
     router.push({ name: 'quiz', params: { mode: fromMode.value } })
   }
@@ -139,7 +204,11 @@ function retry() {
 
 function reviewWrong() {
   if (fromMode.value === 'supplement') {
-    router.push({ name: 'quiz', params: { mode: 'supplement' }, query: { pack: packQuery.value, part: partQuery.value, wrong: '1' } })
+    const q = practiceQuery()
+    q.wrong = '1'
+    q.count = 0
+    q.prefer = 'all'
+    router.push({ name: 'quiz', params: { mode: 'supplement' }, query: q })
     return
   }
   router.push({ name: 'quiz', params: { mode: 'wrong' } })
@@ -376,6 +445,44 @@ function goBack() {
   font-size: 11.5px;
   color: var(--text-light);
 }
+
+/* ---------- 分板块正确率 ---------- */
+.res-domains {
+  margin-top: 14px;
+  padding: 16px 20px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+.rd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: var(--text-faint);
+}
+.rd-head em { font-style: normal; letter-spacing: 0; }
+.rd-row {
+  --dom: var(--sakura-600);
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 58px 40px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-top: 1px dashed var(--line);
+}
+.rd-row.dom-vocab { --dom: var(--sakura-600); }
+.rd-row.dom-grammar { --dom: var(--iris); }
+.rd-row.dom-reading { --dom: var(--amber); }
+.rd-row.dom-listening { --dom: var(--green); }
+.rd-name { font-size: 12px; font-weight: 700; color: var(--text); }
+.rd-track { height: 6px; border-radius: 999px; background: var(--sakura-100); overflow: hidden; }
+.rd-fill { height: 100%; border-radius: 999px; background: var(--dom); transition: width 0.5s var(--ease-out-expo); }
+.rd-count { font-size: 10.5px; color: var(--text-light); text-align: right; font-variant-numeric: tabular-nums; }
+.rd-pct { font-size: 11.5px; font-weight: 800; color: var(--dom); text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- 底部操作 ---------- */
 .res-actions {
