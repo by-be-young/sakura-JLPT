@@ -27,7 +27,13 @@
           </div>
 
           <template v-else>
-            <!-- GitHub 入口：与知栈共用同一 Supabase 账号 -->
+            <!-- 账号互通说明：白浪旗下平台 -->
+            <div v-if="mode !== 'reset'" class="auth-brands-block">
+              <AuthBrands />
+              <p class="auth-oauth-note">白浪旗下各平台账号互通</p>
+            </div>
+
+            <!-- GitHub 入口：白浪旗下平台共用同一 Supabase 账号 -->
             <div v-if="mode !== 'reset' && showGitHub" class="auth-oauth">
               <button class="auth-github" type="button" :disabled="busy" :aria-busy="busy" @click="githubLogin">
                 <span class="auth-github-mark" aria-hidden="true">
@@ -37,7 +43,6 @@
                 </span>
                 <span>使用 GitHub 登录</span>
               </button>
-              <p class="auth-oauth-note">与知栈共用同一账号；首次 GitHub 登录会自动创建</p>
               <div class="auth-divider"><span>或使用邮箱</span></div>
             </div>
 
@@ -101,6 +106,7 @@
 import { ref, computed } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { useSync } from '../composables/useSync'
+import AuthBrands from './AuthBrands.vue'
 
 const props = defineProps({ visible: { type: Boolean, default: false } })
 const emit = defineEmits(['update:visible', 'authed'])
@@ -262,6 +268,7 @@ async function submit() {
 .auth-form { display: flex; flex-direction: column; }
 
 /* ---------- GitHub ---------- */
+.auth-brands-block { margin: 2px 0 14px; }
 .auth-oauth { margin-bottom: 4px; }
 .auth-github {
   width: 100%;
